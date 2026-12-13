@@ -105,6 +105,16 @@ enum class EKittyInsnTypeArm32
     /// reported pre-shifted by 16, ready to OR in.
     MOVT,
 
+    /// `AND{S} Rd,Rn,#imm` - the rotated 8-bit constant, decoded, in `immediate`.
+    /// PC as Rd or Rn is a branch or a PC read rather than a mask, so it stays UNKNOWN.
+    AND_IMM,
+    /// `ORR{S} Rd,Rn,Rm` - the register form with no shift; Rm is in `rt`, as for
+    /// MOV_REG. PC as any operand stays UNKNOWN.
+    ORR_REG,
+    /// `LSL{S} Rd,Rm,#imm` - the MOV-encoded shift by an immediate; Rm is in `rt` and
+    /// the amount in `immediate`. Every other shift form stays MOV_SHIFTED.
+    LSL_IMM,
+
     /// Not an instruction: one past the last type, so a test can walk every
     /// value and prove each one is classified by typeToString / isLoad /
     /// isStore / loadStoreWidth. Adding a type above this line and forgetting
@@ -400,6 +410,37 @@ enum class EKittyInsnTypeArm64
     /// value everywhere downstream.
     MOV,
 
+    /// `AND Xd,Xn,#imm` / `ANDS` (TST when Rd is the zero register) - the decoded
+    /// bitmask, replicated to the register width, in `immediate`. A reserved
+    /// bitmask encoding is unallocated and stays UNKNOWN.
+    AND_IMM,
+    /// `ORR Xd,Xn,Xm` - the register form with no shift; Rn == XZR is MOV.
+    ORR_REG,
+    /// `LSL Xd,Xn,#shift` - the UBFM alias; the shift amount in `immediate`.
+    LSL_IMM,
+    /// `BR Xn` and the pointer-authenticated BRAA/BRAB/BRAAZ/BRABZ - an indirect
+    /// jump (a tail call or a switch table) with nothing falling through it.
+    BR,
+    /// `BRK #imm` - a breakpoint trap, emitted after calls that never return; the
+    /// immediate is in `immediate`.
+    BRK,
+
+    /// `LDP Xt1,Xt2,[Xn,#imm]` with its pre/post-indexed and non-temporal forms. The
+    /// second register is `rt2`; writeback/postIndexed tell the forms apart, and the
+    /// element width is carried by the type, as for the single loads.
+    LDP,
+    LDPW,  ///< The 32-bit load pair.
+    LDPSW, ///< The 32-bit load pair, sign-extending into X registers.
+    /// Store pair in the same forms; the SP-based prologue push stays STP_PRE_SP.
+    STP,
+    STPW, ///< The 32-bit store pair.
+
+    /// `LDARB Wt,[Xn]` - load-acquire, no offset. Width by type, as the plain loads.
+    LDARB,
+    LDARH, ///< `LDARH Wt,[Xn]`.
+    LDARW, ///< `LDAR Wt,[Xn]`.
+    LDAR,  ///< `LDAR Xt,[Xn]`.
+
     /// Not an instruction: one past the last type. See the note on
     /// EKittyInsnTypeArm32::COUNT - same purpose, same failure it prevents.
     COUNT,
@@ -425,6 +466,8 @@ struct KittyInsnArm64
     /// Second source-register operand, used by register-register forms like MOV
     /// (Xd = Xm). -1 when not applicable.
     int rm = -1;
+    /// Second transfer register of a pair (LDP/STP families). -1 when not applicable.
+    int rt2 = -1;
     uint32_t word;    ///< The instruction word itself, as decoded.
     uint64_t address; ///< Where it lives, for PC-relative targets.
     int64_t immediate; ///< Decoded immediate, sign-applied. 0 when there is none.
@@ -829,6 +872,17 @@ namespace KittyArm32
      */
     KittyInsnArm32 decodeInsn(uint32_t instr, uint32_t address = 0);
 
+    /**
+     * @brief Whether an ARM32 instruction may leave the fall-through path other than by a call:
+     *        a jump, a return, any write to PC, or a trap.
+     *
+     * Classifies by encoding class, independent of decodeInsn, so it also covers words that
+     * decodeInsn leaves UNKNOWN. Conservative: true for any word it cannot rule out.
+     *
+     * @param instr The 32-bit instruction value.
+     */
+    bool mayTransferControl(uint32_t instr);
+
 } // namespace KittyArm32
 
 
@@ -1020,5 +1074,16 @@ namespace KittyArm64
      * @return The details of the decoded instruction.
      */
     KittyInsnArm64 decodeInsn(uint32_t instr, uint64_t address = 0);
+
+    /**
+     * @brief Whether an ARM64 instruction may leave the fall-through path other than by a call:
+     *        a jump, a return, an exception, or a trap.
+     *
+     * Classifies by encoding class, independent of decodeInsn, so it also covers words that
+     * decodeInsn leaves UNKNOWN. Conservative: true for any word it cannot rule out.
+     *
+     * @param instr The 32-bit instruction value.
+     */
+    bool mayTransferControl(uint32_t instr);
 
 } // namespace KittyArm64

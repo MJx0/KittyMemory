@@ -111,6 +111,9 @@ namespace KittyArm32
             CASE(POP_PC)
             CASE(MOVW)
             CASE(MOVT)
+            CASE(AND_IMM)
+            CASE(ORR_REG)
+            CASE(LSL_IMM)
         case EKittyInsnTypeArm32::COUNT: break; // sentinel, never a decoded type
         }
 #undef CASE
@@ -213,6 +216,18 @@ namespace KittyArm32
             const bool bAgainstPc = bits(instr, 19, 16) == 15;
             const bool bAdrReg    = bAgainstPc && !bBit25;
 
+            // AND{S} (immediate). With PC as Rd it is a branch, with PC as Rn a read
+            // of the biased PC; neither is a plain mask, so both stay UNKNOWN.
+            if ((instr & 0x0FE00000) == 0x02000000)
+                return (bAgainstPc || bits(instr, 15, 12) == 15) ? EKittyInsnTypeArm32::UNKNOWN
+                                                                  : EKittyInsnTypeArm32::AND_IMM;
+
+            // ORR{S} (register) with no shift, under the same PC rule for all three operands.
+            if ((instr & 0x0FE00FF0) == 0x01800000)
+                return (bAgainstPc || bits(instr, 15, 12) == 15 || bits(instr, 3, 0) == 15)
+                           ? EKittyInsnTypeArm32::UNKNOWN
+                           : EKittyInsnTypeArm32::ORR_REG;
+
             if ((instr & 0x01E00000) == 0x00800000)
                 return bAdrReg      ? EKittyInsnTypeArm32::ADR_REG
                        : bAgainstPc ? EKittyInsnTypeArm32::ADR
@@ -238,6 +253,10 @@ namespace KittyArm32
             {
                 if (bBit25)
                     return EKittyInsnTypeArm32::MOV_IMM;
+                // LSL by an immediate: shift type 00, bit 4 clear, a non-zero amount
+                // (zero is the plain MOV), and neither operand PC.
+                if (bits(instr, 6, 4) == 0 && bits(instr, 11, 7) != 0 && bits(instr, 15, 12) != 15 && bits(instr, 3, 0) != 15)
+                    return EKittyInsnTypeArm32::LSL_IMM;
                 // A32 spells the shifts as MOV; a shifted operand is not a copy.
                 return bits(instr, 11, 4) != 0 ? EKittyInsnTypeArm32::MOV_SHIFTED
                                                : EKittyInsnTypeArm32::MOV_REG;
@@ -252,7 +271,9 @@ namespace KittyArm32
         {
             if ((instr & 0x00500000) == 0x00100000)
             {
-                if (bits(instr, 19, 16) != 15)
+                // A base written back is not PC-relative addressing: against PC it moves the PC.
+                const bool bWritesBack = !bit(instr, 24) || bit(instr, 21);
+                if (bits(instr, 19, 16) != 15 || bWritesBack)
                     return EKittyInsnTypeArm32::LDR;
                 if (!bBit25)
                     return EKittyInsnTypeArm32::LDR_LITERAL;
@@ -368,6 +389,9 @@ namespace KittyArm32
         case EKittyInsnTypeArm32::MOV_SHIFTED:
         case EKittyInsnTypeArm32::ADR:
         case EKittyInsnTypeArm32::ADR_REG:
+        case EKittyInsnTypeArm32::AND_IMM:
+        case EKittyInsnTypeArm32::ORR_REG:
+        case EKittyInsnTypeArm32::LSL_IMM:
         {
             bool I = bit(instr, 25);
             uint32_t rn = bits(instr, 19, 16);
@@ -381,7 +405,8 @@ namespace KittyArm32
 
             const bool bIsMove = insn_type == EKittyInsnTypeArm32::MOV_IMM ||
                                  insn_type == EKittyInsnTypeArm32::MOV_REG ||
-                                 insn_type == EKittyInsnTypeArm32::MOV_SHIFTED;
+                                 insn_type == EKittyInsnTypeArm32::MOV_SHIFTED ||
+                                 insn_type == EKittyInsnTypeArm32::LSL_IMM;
             if (!bIsMove)
                 SetRn(rn);
 
@@ -393,6 +418,9 @@ namespace KittyArm32
                 // is not Rm's value.
                 SetRt(bits(imm12, 3, 0));
                 insn.shiftedOperand = bits(instr, 11, 4) != 0;
+
+                if (insn_type == EKittyInsnTypeArm32::LSL_IMM)
+                    insn.immediate = static_cast<int32_t>(bits(instr, 11, 7));
             }
             else
             {
@@ -552,6 +580,111 @@ namespace KittyArm32
 
         return insn;
     }
+
+    bool mayTransferControl(uint32_t instr)
+    {
+        const uint32_t cond = instr >> 28;
+        const uint32_t rd   = (instr >> 12) & 0xFu;
+        const uint32_t rn   = (instr >> 16) & 0xFu;
+        const bool load     = ((instr >> 20) & 1u) != 0;
+
+        // Unconditional space: only the forms known to fall through are ruled out, which
+        // leaves RFE and the unallocated encodings.
+        if (cond == 0xFu)
+        {
+            const bool blxImm  = (instr & 0xFE000000u) == 0xFA000000u;
+            const bool barrier = (instr & 0xFFFFFF00u) == 0xF57FF000u;
+            const bool preload = (instr & 0xFF70F000u) == 0xF450F000u || (instr & 0xFF30F000u) == 0xF510F000u ||
+                                 (instr & 0xFF70F010u) == 0xF650F000u || (instr & 0xFF30F010u) == 0xF710F000u;
+            const bool cps     = (instr & 0xFFF1FE20u) == 0xF1000000u;
+            const bool setend  = (instr & 0xFFFFFDFFu) == 0xF1010000u;
+            return !(blxImm || barrier || preload || cps || setend);
+        }
+
+        // Load/store forms that write the base back: a base of PC moves the PC.
+        const bool writeback = ((instr >> 24) & 1u) == 0 || ((instr >> 21) & 1u) != 0;
+
+        switch ((instr >> 25) & 7u)
+        {
+        case 0b000:
+        {
+            if ((instr & 0x0FFFFFF0u) == 0x012FFF30u) // BLX (register) is a call
+                return false;
+            if ((instr & 0x0FFFFFD0u) == 0x012FFF10u) // BX, BXJ
+                return true;
+            if ((instr & 0x0F9000F0u) == 0x01000070u) // HLT, BKPT, HVC, SMC
+                return true;
+            if ((instr & 0x0FFFFFFFu) == 0x0160006Eu) // ERET
+                return true;
+
+            // Multiplies and the halfword multiplies: Rd/RdHi at 19:16, Ra/RdLo at 15:12.
+            if ((instr & 0x0F0000F0u) == 0x00000090u || (instr & 0x0F900090u) == 0x01000080u)
+                return rn == 0xFu || rd == 0xFu;
+
+            // Synchronization primitives; the doubleword loads also write Rt+1.
+            if ((instr & 0x0F0000F0u) == 0x01000090u)
+                return rd == 0xFu || ((instr & 0x00F00000u) == 0x00B00000u && rd >= 0xEu);
+
+            // Extra loads/stores (halfword, signed byte, doubleword).
+            if ((instr & 0x00000090u) == 0x00000090u)
+            {
+                const bool doubleLoad = !load && (instr & 0x60u) == 0x40u;
+                return (load && rd == 0xFu) || (doubleLoad && rd >= 0xEu) || (writeback && rn == 0xFu);
+            }
+
+            // Data processing (register) and the miscellaneous forms name their destination in 15:12.
+            return rd == 0xFu;
+        }
+
+        case 0b001:
+            if ((instr & 0x0FFFFF00u) == 0x0320F000u) // NOP, YIELD, WFE, WFI, SEV, DBG
+                return false;
+            return rd == 0xFu;
+
+        case 0b011:
+            if (instr & 0x10u)
+            {
+                if ((instr & 0x0FF000F0u) == 0x07F000F0u) // UDF
+                    return true;
+
+                // Signed multiplies, divides and USAD8 put Rd at 19:16; SMLALD/SMLSLD also RdLo at 15:12.
+                const bool rdHigh = (instr & 0x01800000u) == 0x01000000u || (instr & 0x01F00000u) == 0x01800000u;
+                if (rdHigh)
+                    return rn == 0xFu || ((instr & 0x01F00000u) == 0x01400000u && rd == 0xFu);
+                return rd == 0xFu;
+            }
+            return (load && rd == 0xFu) || (writeback && rn == 0xFu);
+
+        case 0b010:
+            return (load && rd == 0xFu) || (writeback && rn == 0xFu);
+
+        case 0b100:
+            return (load && (instr & 0x8000u) != 0) || (((instr >> 21) & 1u) != 0 && rn == 0xFu);
+
+        case 0b101:
+            return (instr & 0x01000000u) == 0; // B; BL is a call
+
+        case 0b110:
+            // Two-register transfers to core registers (MRRC, VMOV), then the coprocessor and
+            // VFP/NEON loads/stores.
+            if ((instr & 0x0FE00000u) == 0x0C400000u)
+                return load && (rd == 0xFu || rn == 0xFu);
+            return writeback && rn == 0xFu;
+
+        default:
+        {
+            // Transfers to a core register with Rt 15: MRC and VMRS of FPSCR write the flags
+            // there, every other VFP/NEON move writes PC. Data operations and SVC fall through.
+            if ((instr & 0x01100010u) == 0x00100010u && rd == 0xFu)
+            {
+                const bool vfp       = (instr & 0x00000E00u) == 0x00000A00u;
+                const bool vmrsFpscr = (instr & 0x0FFF0FFFu) == 0x0EF10A10u;
+                return vfp && !vmrsFpscr;
+            }
+            return false;
+        }
+        }
+    }
 } // namespace KittyArm32
 
 namespace
@@ -580,6 +713,8 @@ std::string KittyInsnArm32::ToString() const
     case EKittyInsnTypeArm32::ADD:
     case EKittyInsnTypeArm32::SUB:
     case EKittyInsnTypeArm32::SUB_SP_IMM:
+    case EKittyInsnTypeArm32::AND_IMM:
+    case EKittyInsnTypeArm32::ORR_REG:
         return mnem + " " + KittyArm32::regName(static_cast<unsigned>(rd)) + ", " +
                KittyArm32::regName(static_cast<unsigned>(rn)) + ", " +
                (registerForm ? KittyArm32::regName(static_cast<unsigned>(rt))
@@ -593,6 +728,10 @@ std::string KittyInsnArm32::ToString() const
     case EKittyInsnTypeArm32::MOV_SHIFTED:
         return mnem + " " + KittyArm32::regName(static_cast<unsigned>(rd)) + ", " +
                KittyArm32::regName(static_cast<unsigned>(rt));
+
+    case EKittyInsnTypeArm32::LSL_IMM:
+        return mnem + " " + KittyArm32::regName(static_cast<unsigned>(rd)) + ", " +
+               KittyArm32::regName(static_cast<unsigned>(rt)) + ", #" + std::to_string(immediate);
 
     // The halfword/signed family: same bracket shape as the byte/word family
     // below, just without a shift on the register-offset form.
@@ -777,6 +916,20 @@ namespace KittyArm64
             CASE(STP_PRE_SP)
             CASE(SUB_SP_IMM)
             CASE(MOV)
+            CASE(AND_IMM)
+            CASE(ORR_REG)
+            CASE(LSL_IMM)
+            CASE(BR)
+            CASE(BRK)
+            CASE(LDP)
+            CASE(LDPW)
+            CASE(LDPSW)
+            CASE(STP)
+            CASE(STPW)
+            CASE(LDARB)
+            CASE(LDARH)
+            CASE(LDARW)
+            CASE(LDAR)
         case EKittyInsnTypeArm64::COUNT: break; // sentinel, never a decoded type
         }
 #undef CASE
@@ -805,6 +958,7 @@ namespace KittyArm64
         case EKittyInsnTypeArm64::LDRB_POST:
         case EKittyInsnTypeArm64::STRB_POST:
         case EKittyInsnTypeArm64::LDRSB_POST:
+        case EKittyInsnTypeArm64::LDARB:
             return 1;
         case EKittyInsnTypeArm64::LDRH:
         case EKittyInsnTypeArm64::STRH:
@@ -818,6 +972,7 @@ namespace KittyArm64
         case EKittyInsnTypeArm64::LDRH_POST:
         case EKittyInsnTypeArm64::STRH_POST:
         case EKittyInsnTypeArm64::LDRSH_POST:
+        case EKittyInsnTypeArm64::LDARH:
             return 2;
         case EKittyInsnTypeArm64::LDRW:
         case EKittyInsnTypeArm64::STRW:
@@ -833,6 +988,10 @@ namespace KittyArm64
         case EKittyInsnTypeArm64::STRW_PRE:
         case EKittyInsnTypeArm64::LDRW_POST:
         case EKittyInsnTypeArm64::STRW_POST:
+        case EKittyInsnTypeArm64::LDPW:
+        case EKittyInsnTypeArm64::LDPSW:
+        case EKittyInsnTypeArm64::STPW:
+        case EKittyInsnTypeArm64::LDARW:
             return 4;
         // The 64-bit forms, listed rather than left to a default. They used to
         // *be* the default, which is why every non-access type answered
@@ -847,6 +1006,9 @@ namespace KittyArm64
         case EKittyInsnTypeArm64::LDR_POST:
         case EKittyInsnTypeArm64::STR_POST:
         case EKittyInsnTypeArm64::LDR_LITERAL:
+        case EKittyInsnTypeArm64::LDP:
+        case EKittyInsnTypeArm64::STP:
+        case EKittyInsnTypeArm64::LDAR:
             return 8;
         default:
             return 0;
@@ -894,6 +1056,13 @@ namespace KittyArm64
         case EKittyInsnTypeArm64::LDR_LITERAL:
         case EKittyInsnTypeArm64::LDRW_LITERAL:
         case EKittyInsnTypeArm64::LDRSW_LITERAL:
+        case EKittyInsnTypeArm64::LDP:
+        case EKittyInsnTypeArm64::LDPW:
+        case EKittyInsnTypeArm64::LDPSW:
+        case EKittyInsnTypeArm64::LDARB:
+        case EKittyInsnTypeArm64::LDARH:
+        case EKittyInsnTypeArm64::LDARW:
+        case EKittyInsnTypeArm64::LDAR:
             return true;
         default:
             return false;
@@ -921,6 +1090,8 @@ namespace KittyArm64
         case EKittyInsnTypeArm64::STR_POST:
         case EKittyInsnTypeArm64::STRB_POST:
         case EKittyInsnTypeArm64::STRH_POST:
+        case EKittyInsnTypeArm64::STP:
+        case EKittyInsnTypeArm64::STPW:
             return true;
         default:
             return false;
@@ -931,6 +1102,39 @@ namespace KittyArm64
 
     /// Classifies a word by encoding space. As on ARM32, the specific forms are
     /// tested before the general ones they would otherwise be swallowed by.
+    /// The architecture's DecodeBitMasks for a logical immediate. False for the
+    /// reserved encodings: an all-ones element, or N set in a 32-bit form.
+    static bool decodeLogicalImmediate(uint32_t n, uint32_t imms, uint32_t immr, bool is64, uint64_t &out)
+    {
+        const uint32_t combined = (n << 6) | (~imms & 0x3Fu);
+        if (combined == 0 || (!is64 && n != 0))
+            return false;
+
+        uint32_t len = 6;
+        while (!(combined & (1u << len)))
+            --len;
+
+        const uint32_t levels = (1u << len) - 1;
+        const uint32_t s = imms & levels;
+        const uint32_t r = immr & levels;
+        if (len < 1 || s == levels)
+            return false;
+
+        const uint32_t esize = 1u << len;
+        const uint64_t emask = esize == 64 ? ~0ull : (1ull << esize) - 1;
+
+        uint64_t element = (1ull << (s + 1)) - 1;
+        if (r != 0)
+            element = ((element >> r) | (element << (esize - r))) & emask;
+
+        uint64_t value = 0;
+        for (uint32_t pos = 0; pos < 64; pos += esize)
+            value |= element << pos;
+
+        out = is64 ? value : (value & 0xFFFFFFFFull);
+        return true;
+    }
+
     EKittyInsnTypeArm64 decodeInsnType(uint32_t instr)
     {
         // RET Xn - "1101 0110 0101 1111 0000 00 Rn 00000". Rn is decoded
@@ -949,6 +1153,20 @@ namespace KittyArm64
             return EKittyInsnTypeArm64::RET;
         }
 
+        // BR Xn, then BRAAZ/BRABZ (Rm fixed to 11111) and BRAA/BRAB (Rm the modifier).
+        if ((instr & 0xFFFFFC1Fu) == 0xD61F0000u || (instr & 0xFFFFFC1Fu) == 0xD61F081Fu ||
+            (instr & 0xFFFFFC1Fu) == 0xD61F0C1Fu || (instr & 0xFFFFFC00u) == 0xD71F0800u ||
+            (instr & 0xFFFFFC00u) == 0xD71F0C00u)
+        {
+            return EKittyInsnTypeArm64::BR;
+        }
+
+        // BRK #imm16
+        if ((instr & 0xFFE0001Fu) == 0xD4200000u)
+        {
+            return EKittyInsnTypeArm64::BRK;
+        }
+
         // STP <Xt1>,<Xt2>, [SP, #-imm]! - pre-indexed store pair with SP as
         // base. Narrowly recognised (SP-based, pre-indexed only); nothing
         // downstream needs Rt/Rt2/imm7 for any other STP shape.
@@ -963,6 +1181,69 @@ namespace KittyArm64
         if ((instr & 0xFFE0FFE0u) == 0xAA0003E0u || (instr & 0xFFE0FFE0u) == 0x2A0003E0u)
         {
             return EKittyInsnTypeArm64::MOV;
+        }
+
+        // ORR (shifted register) with no shift. Rn == XZR was MOV, matched just above.
+        if ((instr & 0x7FE0FC00u) == 0x2A000000u)
+        {
+            return EKittyInsnTypeArm64::ORR_REG;
+        }
+
+        // AND / ANDS (immediate). ORR (opc 01) and EOR (10) share the class, and a
+        // reserved bitmask encoding is unallocated rather than a mask.
+        if ((instr & 0x1F800000u) == 0x12000000u && (bits(instr, 30, 29) == 0 || bits(instr, 30, 29) == 3))
+        {
+            uint64_t mask = 0;
+            return decodeLogicalImmediate(bit(instr, 22), bits(instr, 15, 10), bits(instr, 21, 16), bit(instr, 31), mask)
+                       ? EKittyInsnTypeArm64::AND_IMM
+                       : EKittyInsnTypeArm64::UNKNOWN;
+        }
+
+        // LSL (immediate) - the UBFM alias with immr == imms + 1. N must equal sf,
+        // and a 32-bit imms of 31 or more is LSR, UBFX or unallocated.
+        if ((instr & 0xFFC00000u) == 0xD3400000u || (instr & 0xFFC00000u) == 0x53000000u)
+        {
+            const uint32_t width = bit(instr, 31) ? 64u : 32u;
+            const uint32_t imms  = bits(instr, 15, 10);
+            const uint32_t immr  = bits(instr, 21, 16);
+            if (imms < width - 1 && immr == imms + 1)
+                return EKittyInsnTypeArm64::LSL_IMM;
+        }
+
+        // Load/store pair, integer registers: non-temporal, post-index, signed offset and
+        // pre-index (bits 24-23). opc 11 is unallocated; opc 01 is LDPSW for a load, has no
+        // non-temporal form, and as a store is STGP (a tag store), not a register pair.
+        if ((instr & 0x3E000000u) == 0x28000000u)
+        {
+            const uint32_t opc     = bits(instr, 31, 30);
+            const bool load        = bit(instr, 22);
+            const bool nonTemporal = bits(instr, 24, 23) == 0;
+            const bool writeback   = bits(instr, 24, 23) == 1 || bits(instr, 24, 23) == 3;
+            const uint32_t rt = bits(instr, 4, 0), rt2 = bits(instr, 14, 10), rn = bits(instr, 9, 5);
+
+            // CONSTRAINED UNPREDICTABLE and refused by LLVM: a load pair into one register twice,
+            // or a writeback base that is also transferred. Such words are data, not code.
+            if ((load && rt == rt2) || (writeback && rn != 31 && (rn == rt || rn == rt2)))
+                return EKittyInsnTypeArm64::UNKNOWN;
+
+            if (opc == 2)
+                return load ? EKittyInsnTypeArm64::LDP : EKittyInsnTypeArm64::STP;
+            if (opc == 0)
+                return load ? EKittyInsnTypeArm64::LDPW : EKittyInsnTypeArm64::STPW;
+            if (opc == 1 && load && !nonTemporal)
+                return EKittyInsnTypeArm64::LDPSW;
+        }
+
+        // LDAR{B,H} / LDAR (load-acquire). Rs and Rt2 are fixed to all ones.
+        if ((instr & 0x3FFFFC00u) == 0x08DFFC00u)
+        {
+            switch (bits(instr, 31, 30))
+            {
+            case 0: return EKittyInsnTypeArm64::LDARB;
+            case 1: return EKittyInsnTypeArm64::LDARH;
+            case 2: return EKittyInsnTypeArm64::LDARW;
+            default: return EKittyInsnTypeArm64::LDAR;
+            }
         }
 
         // ADR
@@ -1507,9 +1788,92 @@ namespace KittyArm64
         SetRm(rm, EZeroRegOrStackPointer::ZeroRegister);
         break;
     }
+
+    case EKittyInsnTypeArm64::AND_IMM:
+    {
+        uint64_t mask = 0;
+        decodeLogicalImmediate(bit(instr, 22), bits(instr, 15, 10), bits(instr, 21, 16), bit(instr, 31), mask);
+        // AND may write SP; ANDS writes the zero register instead (the TST alias).
+        const bool bSetsFlags = bits(instr, 30, 29) == 3;
+        SetRd(bits(instr, 4, 0), bSetsFlags ? EZeroRegOrStackPointer::ZeroRegister : EZeroRegOrStackPointer::StackPointer);
+        SetRn(bits(instr, 9, 5), EZeroRegOrStackPointer::ZeroRegister);
+        insn.immediate = static_cast<int64_t>(mask);
+        break;
+    }
+
+    case EKittyInsnTypeArm64::ORR_REG:
+        SetRd(bits(instr, 4, 0), EZeroRegOrStackPointer::ZeroRegister);
+        SetRn(bits(instr, 9, 5), EZeroRegOrStackPointer::ZeroRegister);
+        SetRm(bits(instr, 20, 16), EZeroRegOrStackPointer::ZeroRegister);
+        break;
+
+    case EKittyInsnTypeArm64::LSL_IMM:
+    {
+        const uint32_t width = bit(instr, 31) ? 64u : 32u;
+        SetRd(bits(instr, 4, 0), EZeroRegOrStackPointer::ZeroRegister);
+        SetRn(bits(instr, 9, 5), EZeroRegOrStackPointer::ZeroRegister);
+        insn.immediate = static_cast<int64_t>(width - 1 - bits(instr, 15, 10));
+        break;
+    }
+
+    case EKittyInsnTypeArm64::BR:
+        SetRn(bits(instr, 9, 5), EZeroRegOrStackPointer::ZeroRegister);
+        break;
+
+    case EKittyInsnTypeArm64::BRK:
+        insn.immediate = static_cast<int64_t>(bits(instr, 20, 5));
+        break;
+
+    case EKittyInsnTypeArm64::LDP:
+    case EKittyInsnTypeArm64::LDPW:
+    case EKittyInsnTypeArm64::LDPSW:
+    case EKittyInsnTypeArm64::STP:
+    case EKittyInsnTypeArm64::STPW:
+    {
+        // imm7 is scaled by the element size: 8 for the X pairs, 4 for the W pairs and LDPSW.
+        const bool b64Elements = insn_type == EKittyInsnTypeArm64::LDP || insn_type == EKittyInsnTypeArm64::STP;
+        const uint32_t mode    = bits(instr, 24, 23);
+        SetRtTransfer(bits(instr, 4, 0));
+        insn.rt2 = resolveRegIndex(bits(instr, 14, 10), EZeroRegOrStackPointer::ZeroRegister);
+        SetRn(bits(instr, 9, 5), EZeroRegOrStackPointer::StackPointer);
+        insn.immediate   = signExtend(bits(instr, 21, 15), 7) * (b64Elements ? 8 : 4);
+        insn.writeback   = mode == 1 || mode == 3;
+        insn.postIndexed = mode == 1;
+        break;
+    }
+
+    case EKittyInsnTypeArm64::LDARB:
+    case EKittyInsnTypeArm64::LDARH:
+    case EKittyInsnTypeArm64::LDARW:
+    case EKittyInsnTypeArm64::LDAR:
+        SetRtTransfer(bits(instr, 4, 0));
+        SetRn(bits(instr, 9, 5), EZeroRegOrStackPointer::StackPointer);
+        break;
         }
 
         return insn;
+    }
+
+    bool mayTransferControl(uint32_t instr)
+    {
+        const uint32_t op0 = (instr >> 25) & 0xFu;
+
+        // Reserved (UDF) and the unallocated classes trap.
+        if (op0 == 0b0000u || op0 == 0b0001u || op0 == 0b0011u)
+            return true;
+
+        // Branches, exception generation and system: the system instructions (hints, barriers,
+        // MSR/MRS, SYS) fall through, and BL / the BLR family are calls.
+        if ((op0 & 0b1110u) == 0b1010u)
+        {
+            const bool system = (instr & 0xFFC00000u) == 0xD5000000u;
+            const bool bl     = (instr & 0xFC000000u) == 0x94000000u;
+            const bool blr    = (instr & 0xFFFFFC1Fu) == 0xD63F0000u || (instr & 0xFFFFF81Fu) == 0xD63F081Fu || (instr & 0xFFFFF800u) == 0xD73F0800u;
+            return !(system || bl || blr);
+        }
+
+        // Data processing, loads/stores, SVE and SIMD/FP cannot write PC.
+        return false;
     }
 } // namespace KittyArm64
 
@@ -1674,6 +2038,52 @@ std::string KittyInsnArm64::ToString() const
         const bool b64 = KittyArm64::sf64(word);
         return mnem + " " + ZReg(rd, b64) + ", " + ZReg(rm, b64);
     }
+
+    case EKittyInsnTypeArm64::AND_IMM:
+    {
+        const bool b64 = KittyArm64::sf64(word);
+        // Decode named Rd in the SP context for AND and the zero-register one for ANDS.
+        const std::string Rd = bits(word, 30, 29) == 3 ? ZReg(rd, b64)
+                               : b64 ? KittyArm64::xRegName(static_cast<unsigned>(rd), KittyArm64::EZeroRegOrStackPointer::StackPointer)
+                                     : KittyArm64::wRegName(static_cast<unsigned>(rd), KittyArm64::EZeroRegOrStackPointer::StackPointer);
+        return mnem + " " + Rd + ", " + ZReg(rn, b64) + ", #" + toHexString(static_cast<uint64_t>(immediate));
+    }
+
+    case EKittyInsnTypeArm64::ORR_REG:
+    {
+        const bool b64 = KittyArm64::sf64(word);
+        return mnem + " " + ZReg(rd, b64) + ", " + ZReg(rn, b64) + ", " + ZReg(rm, b64);
+    }
+
+    case EKittyInsnTypeArm64::LSL_IMM:
+    {
+        const bool b64 = KittyArm64::sf64(word);
+        return mnem + " " + ZReg(rd, b64) + ", " + ZReg(rn, b64) + ", #" + std::to_string(immediate);
+    }
+
+    case EKittyInsnTypeArm64::BR:
+        return mnem + " " + ZReg(rn, true);
+
+    case EKittyInsnTypeArm64::BRK:
+        return mnem + " #" + toHexString(static_cast<uint64_t>(immediate));
+
+    case EKittyInsnTypeArm64::LDP:
+    case EKittyInsnTypeArm64::LDPW:
+    case EKittyInsnTypeArm64::LDPSW:
+    case EKittyInsnTypeArm64::STP:
+    case EKittyInsnTypeArm64::STPW:
+    {
+        // LDPSW sign-extends into X registers, so it names them like the 64-bit pairs.
+        const bool b64 = type == EKittyInsnTypeArm64::LDP || type == EKittyInsnTypeArm64::STP || type == EKittyInsnTypeArm64::LDPSW;
+        return mnem + " " + ZReg(rt, b64) + ", " + ZReg(rt2, b64) + ", " + MemOperand64(*this, "#" + toHexString(static_cast<uint64_t>(immediate)));
+    }
+
+    case EKittyInsnTypeArm64::LDARB:
+    case EKittyInsnTypeArm64::LDARH:
+    case EKittyInsnTypeArm64::LDARW:
+    case EKittyInsnTypeArm64::LDAR:
+        return mnem + " " + ZReg(rt, type == EKittyInsnTypeArm64::LDAR) + ", [" +
+               KittyArm64::xRegName(static_cast<unsigned>(rn), KittyArm64::EZeroRegOrStackPointer::StackPointer) + "]";
 
     case EKittyInsnTypeArm64::UNKNOWN:
     case EKittyInsnTypeArm64::COUNT:
