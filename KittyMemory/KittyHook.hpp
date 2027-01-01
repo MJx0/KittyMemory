@@ -1,6 +1,6 @@
 #pragma once
 
-#if defined(__ANDROID__) && defined(__aarch64__)
+#if defined(__ANDROID__) && defined(__aarch64__) && !defined(kNO_DOBBY)
 
 #include <cstdint>
 

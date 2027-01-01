@@ -9,6 +9,7 @@ project(ExampleProject
 # Options
 # -----------------------------
 option(KT_DISABLE_KEYSTONE "Disable keystone support" OFF)
+option(KT_DISABLE_DOBBY "Disable function hooks" OFF)
 
 # -----------------------------
 # C++ standard
@@ -54,6 +55,7 @@ target_compile_definitions(ExampleProject
         $<$<CONFIG:Debug>:DEBUG>
         $<$<CONFIG:Release>:NDEBUG>
         $<$<BOOL:${KT_DISABLE_KEYSTONE}>:kNO_KEYSTONE>
+        $<$<BOOL:${KT_DISABLE_DOBBY}>:kNO_DOBBY>
 )
 
 # -----------------------------
@@ -75,4 +77,9 @@ target_compile_options(ExampleProject
 # -----------------------------
 if(ANDROID)
     target_link_libraries(ExampleProject PRIVATE log $<$<NOT:$<BOOL:${KT_DISABLE_KEYSTONE}>>:${KEYSTONE_LIB}>)
+endif()
+
+if(NOT KT_DISABLE_DOBBY)
+    add_subdirectory(${KITTYMEMORY_PATH}/Deps/Dobby dobby)
+    target_link_libraries(ExampleProject PRIVATE dobby)
 endif()

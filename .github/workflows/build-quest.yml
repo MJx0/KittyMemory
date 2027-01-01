@@ -25,6 +25,19 @@ jobs:
         working-directory: example-android
         run: NDK_HOME="$ANDROID_NDK_LATEST_HOME" bash build.sh 2
 
+      - name: Build without Dobby and Keystone
+        working-directory: example-android
+        run: |
+          cp -r .. /tmp/minimal && cd /tmp/minimal/example-android && rm -rf ndk_build
+          KT_DISABLE_DOBBY=true KT_DISABLE_KEYSTONE=true NDK_HOME="$ANDROID_NDK_LATEST_HOME" bash build.sh 2
+
+      - name: Build with CMake
+        working-directory: example-android
+        run: |
+          cmake -S . -B /tmp/cmake -DCMAKE_BUILD_TYPE=Release -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake"
+          cmake --build /tmp/cmake -j
+
       - uses: actions/upload-artifact@v4
         with:
           name: KittyMemoryExample-arm64-v8a

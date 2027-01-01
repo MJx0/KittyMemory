@@ -214,7 +214,7 @@ EPatchResult KittyPatchManager::add(const std::string &name,
     return EPatchResult::Ok;
 }
 
-#ifdef __aarch64__
+#if defined(__aarch64__) && !defined(kNO_DOBBY)
 EPatchResult KittyPatchManager::addHookImpl(const std::string &name,
                                             uintptr_t offset,
                                             std::string originalHex,

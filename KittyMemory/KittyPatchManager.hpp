@@ -55,7 +55,7 @@ private:
     EPatchResult validate(const std::string &name, uintptr_t offset, std::string &originalHex, size_t size);
     EPatchResult apply(Entry &entry, bool enabled);
 
-#ifdef __aarch64__
+#if defined(__aarch64__) && !defined(kNO_DOBBY)
     EPatchResult addHookImpl(const std::string &name,
                              uintptr_t offset,
                              std::string originalHex,
@@ -78,7 +78,7 @@ public:
                      std::string originalHex,
                      std::string patchHex);
 
-#ifdef __aarch64__
+#if defined(__aarch64__) && !defined(kNO_DOBBY)
     template <typename R, typename... Args>
     EPatchResult addHook(const std::string &name,
                          uintptr_t offset,

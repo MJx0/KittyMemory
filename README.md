@@ -16,7 +16,7 @@ patches.toggle("My patch");
 patches.disableAll();
 ```
 
-**Function hooks:** run your own code when a function is called, and still call the original. Hooks use the same names and on/off switches as patches. Only one instruction is changed, so very short functions work too.
+**Function hooks:** run your own code when a function is called, and still call the original. Hooks use the same names and on/off switches as patches. Hooks run on [Dobby](https://github.com/itzphantim/Dobby), which is included in `KittyMemory/Deps/Dobby`. Only one instruction is changed, so very short functions work too. Set `KT_DISABLE_DOBBY=true` to leave it out.
 
 ```cpp
 int (*originalGetScore)(void *self);

@@ -10,7 +10,7 @@
 
 KittyPatchManager gPatches;
 
-#ifdef __aarch64__
+#if defined(__aarch64__) && !defined(kNO_DOBBY)
 int (*gOriginalGetScore)(void *self) = nullptr;
 
 int hookGetScore(void *self)
@@ -209,7 +209,7 @@ void test_thread()
         patchResult = gPatches.setEnabled("Example patch", true);
         KITTY_LOGI("Enable patch: %s", KittyPatchManager::resultString(patchResult));
 
-#ifdef __aarch64__
+#if defined(__aarch64__) && !defined(kNO_DOBBY)
         patchResult = gPatches.addHook("Example hook", 0x2000, "00 00 00 00", hookGetScore, &gOriginalGetScore);
         KITTY_LOGI("Add hook: %s", KittyPatchManager::resultString(patchResult));
 
