@@ -8,16 +8,18 @@
 
 #include "../KittyMemory/KittyInclude.hpp"
 
-// fancy struct for patches
-struct MemPatches
+KittyPatchManager gPatches;
+
+#if defined(__aarch64__) && !defined(kNO_DOBBY)
+int (*gOriginalGetScore)(void *self) = nullptr;
+
+int hookGetScore(void *self)
 {
-    // let's assume we have patches for these functions for whatever game
-    // boolean get_canShoot() function
-    MemoryPatch get_canShoot;
-    // int get_gold() function
-    MemoryPatch get_gold;
-    // etc...
-} gPatches;
+    const int score = gOriginalGetScore(self);
+    KITTY_LOGI("getScore returned %d", score);
+    return score;
+}
+#endif
 
 ElfScanner g_il2cppElf;
 
@@ -191,43 +193,34 @@ void test_thread()
         }
     }
 
-    KITTY_LOGI("==================== MEMORY PATCH ===================");
+    KITTY_LOGI("==================== PATCH MANAGER ===================");
 
-    // with bytes, must specify bytes count
-    gPatches.get_canShoot = MemoryPatch::createWithBytes(il2cppBase + 0x1D8B054, "\x01\x00\xA0\xE3\x1E\xFF\x2F\xE1", 8);
+    const std::string expectedBuildId = "0000000000000000000000000000000000000000";
+    KITTY_LOGI("Build ID: %s", KittyPatchManager::getBuildId(g_il2cppElf).c_str());
 
-    // hex with or without spaces both are fine
-    gPatches.get_canShoot = MemoryPatch::createWithHex(il2cppBase + 0x1D8B054, "01 00 A0 E3 1E FF 2F E1");
+    EPatchResult patchResult = gPatches.setTarget(g_il2cppElf, expectedBuildId);
+    KITTY_LOGI("Version check: %s", KittyPatchManager::resultString(patchResult));
 
-#ifndef kNO_KEYSTONE
-    // (uses keystone assembler) insert ';' to seperate statements
-    // its recommeneded to test your instructions on https://armconverter.com or
-    // https://shell-storm.org/online/Online-Assembler-and-Disassembler/ change
-    // MP_ASM_ARM64 to your targeted asm arch MP_ASM_ARM32, MP_ASM_ARM64, MP_ASM_x86,
-    // MP_ASM_x86_64
-    gPatches.get_canShoot = MemoryPatch::createWithAsm(il2cppBase + 0x1D8B054, MP_ASM_ARM64, "mov x0, #1; ret");
+    if (patchResult == EPatchResult::Ok)
+    {
+        patchResult = gPatches.add("Example patch", 0x1000, "00 00 00 00 00 00 00 00", "20 00 80 D2 C0 03 5F D6");
+        KITTY_LOGI("Add patch: %s", KittyPatchManager::resultString(patchResult));
 
-    // format asm
-    auto asm_fmt = KittyUtils::String::fmt("mov x0, #%d; ret", 65536);
-    gPatches.get_gold = MemoryPatch::createWithAsm(il2cppBase + 0x01F4AF6C, MP_ASM_ARM64, asm_fmt);
+        patchResult = gPatches.setEnabled("Example patch", true);
+        KITTY_LOGI("Enable patch: %s", KittyPatchManager::resultString(patchResult));
+
+#if defined(__aarch64__) && !defined(kNO_DOBBY)
+        patchResult = gPatches.addHook("Example hook", 0x2000, "00 00 00 00", hookGetScore, &gOriginalGetScore);
+        KITTY_LOGI("Add hook: %s", KittyPatchManager::resultString(patchResult));
+
+        patchResult = gPatches.toggle("Example hook");
+        KITTY_LOGI("Toggle hook: %s", KittyPatchManager::resultString(patchResult));
 #endif
 
-    KITTY_LOGI("Patch Address: %p", (void *)gPatches.get_gold.get_TargetAddress());
-    KITTY_LOGI("Patch Size: %zu", gPatches.get_gold.get_PatchSize());
-    KITTY_LOGI("Current Bytes: %s", gPatches.get_gold.get_CurrBytes().c_str());
+        for (const auto &patch : gPatches.list())
+            KITTY_LOGI("[%s] %s", patch.enabled ? "on" : "off", patch.name.c_str());
 
-    // modify & print bytes
-    if (gPatches.get_gold.Modify())
-    {
-        KITTY_LOGI("get_gold has been modified successfully");
-        KITTY_LOGI("Current Bytes: %s", gPatches.get_gold.get_CurrBytes().c_str());
-    }
-
-    // restore & print bytes
-    if (gPatches.get_gold.Restore())
-    {
-        KITTY_LOGI("get_gold has been restored successfully");
-        KITTY_LOGI("Current Bytes: %s", gPatches.get_gold.get_CurrBytes().c_str());
+        gPatches.disableAll();
     }
 
     KITTY_LOGI("==================== PATTERN SCAN ===================");

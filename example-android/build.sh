@@ -6,8 +6,8 @@ set -e
 # ===============================
 NDK_PATH="${NDK_HOME}"
 BUILD_TYPE=Release
-ANDROID_API=21
-ABIs=("arm64-v8a" "armeabi-v7a" "x86" "x86_64")
+ANDROID_API=29
+ABIs=("arm64-v8a")
 
 CMAKE=cmake
 GENERATOR="Ninja"
@@ -23,7 +23,7 @@ JOBS=$(($(nproc 2>/dev/null || sysctl -n hw.ncpu || echo 4) / 2))
 # ===============================
 # Validate
 # ===============================
-if [[ -z "NDK_PATH" ]]; then
+if [[ -z "$NDK_PATH" ]]; then
   echo "ERROR: env variable NDK_HOME not set."
   exit 1
 fi
@@ -37,7 +37,8 @@ echo "  [1] CMake"
 echo "  [2] ndk-build"
 echo
 
-read -p "Enter choice (1 or 2): " CHOICE
+CHOICE="${1:-}"
+[[ -n "$CHOICE" ]] || read -p "Enter choice (1 or 2): " CHOICE
 
 case "$CHOICE" in
   1) BUILD_SYSTEM=cmake ;;

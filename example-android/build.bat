@@ -6,8 +6,8 @@ SETLOCAL ENABLEDELAYEDEXPANSION
 :: ===============================
 SET "NDK=%NDK_HOME%"
 SET "BUILD_TYPE=Release"
-SET "ANDROID_API=21"
-SET "ABIs=arm64-v8a armeabi-v7a x86 x86_64"
+SET "ANDROID_API=29"
+SET "ABIs=arm64-v8a"
 
 SET "CMAKE=cmake"
 SET "GENERATOR=Ninja"
