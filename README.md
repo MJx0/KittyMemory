@@ -16,6 +16,22 @@ patches.toggle("My patch");
 patches.disableAll();
 ```
 
+**Function hooks:** run your own code when a function is called, and still call the original. Hooks use the same names and on/off switches as patches. Only one instruction is changed, so very short functions work too.
+
+```cpp
+int (*originalGetScore)(void *self);
+
+int myGetScore(void *self)
+{
+    return originalGetScore(self) + 1;
+}
+
+patches.addHook("My hook", 0x5678, "original bytes", myGetScore, &originalGetScore);
+patches.toggle("My hook");
+```
+
+**Tests:** `tests/run.sh` checks patches and hooks on ARM64 Linux. GitHub runs it on every push.
+
 ---
 
 # KittyMemory

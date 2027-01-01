@@ -10,6 +10,17 @@
 
 KittyPatchManager gPatches;
 
+#ifdef __aarch64__
+int (*gOriginalGetScore)(void *self) = nullptr;
+
+int hookGetScore(void *self)
+{
+    const int score = gOriginalGetScore(self);
+    KITTY_LOGI("getScore returned %d", score);
+    return score;
+}
+#endif
+
 ElfScanner g_il2cppElf;
 
 void test_thread()
@@ -197,6 +208,14 @@ void test_thread()
 
         patchResult = gPatches.setEnabled("Example patch", true);
         KITTY_LOGI("Enable patch: %s", KittyPatchManager::resultString(patchResult));
+
+#ifdef __aarch64__
+        patchResult = gPatches.addHook("Example hook", 0x2000, "00 00 00 00", hookGetScore, &gOriginalGetScore);
+        KITTY_LOGI("Add hook: %s", KittyPatchManager::resultString(patchResult));
+
+        patchResult = gPatches.toggle("Example hook");
+        KITTY_LOGI("Toggle hook: %s", KittyPatchManager::resultString(patchResult));
+#endif
 
         for (const auto &patch : gPatches.list())
             KITTY_LOGI("[%s] %s", patch.enabled ? "on" : "off", patch.name.c_str());

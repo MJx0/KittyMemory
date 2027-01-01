@@ -8,6 +8,14 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Test patches and hooks on ARM64
+        run: bash tests/run.sh
+
   build:
     runs-on: ubuntu-latest
     steps:

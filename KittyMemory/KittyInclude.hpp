@@ -7,6 +7,7 @@
 #include "KittyAsm.hpp"
 #include "KittyPtrValidator.hpp"
 #include "KittyIOFile.hpp"
+#include "KittyHook.hpp"
 #include "KittyPatchManager.hpp"
 
 #ifdef __ANDROID__

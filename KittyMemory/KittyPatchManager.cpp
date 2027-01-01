@@ -7,6 +7,7 @@
 #include <cstring>
 #include <utility>
 
+#include "KittyHook.hpp"
 #include "KittyUtils.hpp"
 
 namespace
@@ -108,6 +109,10 @@ const char *KittyPatchManager::resultString(EPatchResult result)
         return "patch not found";
     case EPatchResult::WriteFailed:
         return "memory write failed";
+    case EPatchResult::UnsupportedCode:
+        return "function cannot be hooked";
+    case EPatchResult::NoMemoryNearby:
+        return "no free memory near the function";
     }
     return "unknown";
 }
@@ -149,6 +154,38 @@ EPatchResult KittyPatchManager::setTarget(const KittyScanner::ElfScanner &elf, c
     return EPatchResult::Ok;
 }
 
+bool KittyPatchManager::overlaps(uintptr_t address, size_t size) const
+{
+    return std::any_of(_entries.begin(), _entries.end(), [address, size](const Entry &entry) {
+        const uintptr_t start = entry.patch.get_TargetAddress();
+        return address < start + entry.patch.get_PatchSize() && start < address + size;
+    });
+}
+
+EPatchResult KittyPatchManager::validate(const std::string &name,
+                                         uintptr_t offset,
+                                         std::string &originalHex,
+                                         size_t size)
+{
+    if (!_base)
+        return EPatchResult::NoTarget;
+
+    if (name.empty() || !KittyUtils::String::validateHex(originalHex) || originalHex.length() / 2 < size)
+        return EPatchResult::InvalidPatch;
+
+    const size_t originalSize = originalHex.length() / 2;
+    if (offset >= _size || originalSize > _size - offset)
+        return EPatchResult::InvalidPatch;
+
+    if (find(name))
+        return EPatchResult::DuplicateName;
+
+    if (overlaps(_base + offset, size))
+        return EPatchResult::Overlap;
+
+    return memoryEquals(_base + offset, originalHex) ? EPatchResult::Ok : EPatchResult::BytesMismatch;
+}
+
 EPatchResult KittyPatchManager::add(const std::string &name,
                                     uintptr_t offset,
                                     std::string originalHex,
@@ -159,33 +196,62 @@ EPatchResult KittyPatchManager::add(const std::string &name,
     if (!_base)
         return EPatchResult::NoTarget;
 
-    if (name.empty() || !KittyUtils::String::validateHex(originalHex) || !KittyUtils::String::validateHex(patchHex) ||
-        originalHex.length() != patchHex.length())
+    if (!KittyUtils::String::validateHex(patchHex))
         return EPatchResult::InvalidPatch;
 
-    const size_t size = patchHex.length() / 2;
-    if (offset >= _size || size > _size - offset)
+    const EPatchResult result = validate(name, offset, originalHex, patchHex.length() / 2);
+    if (result != EPatchResult::Ok)
+        return result;
+
+    if (originalHex.length() != patchHex.length())
         return EPatchResult::InvalidPatch;
-
-    if (find(name))
-        return EPatchResult::DuplicateName;
-
-    for (const auto &entry : _entries)
-    {
-        if (offset < entry.offset + entry.patch.get_PatchSize() && entry.offset < offset + size)
-            return EPatchResult::Overlap;
-    }
-
-    if (!memoryEquals(_base + offset, originalHex))
-        return EPatchResult::BytesMismatch;
 
     MemoryPatch patch = MemoryPatch::createWithHex(_base + offset, patchHex);
     if (!patch.isValid())
         return EPatchResult::InvalidPatch;
 
-    _entries.push_back({name, offset, std::move(patch), false});
+    _entries.push_back({name, offset, std::move(patch), false, false});
     return EPatchResult::Ok;
 }
+
+#ifdef __aarch64__
+EPatchResult KittyPatchManager::addHookImpl(const std::string &name,
+                                            uintptr_t offset,
+                                            std::string originalHex,
+                                            void *replacement,
+                                            void **original)
+{
+    std::lock_guard<std::mutex> lock(_mutex);
+
+    EPatchResult result = validate(name, offset, originalHex, sizeof(uint32_t));
+    if (result != EPatchResult::Ok)
+        return result;
+
+    KittyHook::Hook hook;
+    switch (KittyHook::prepare(_base + offset, replacement, hook))
+    {
+    case KittyHook::EHookResult::Ok:
+        break;
+    case KittyHook::EHookResult::UnsupportedCode:
+        return EPatchResult::UnsupportedCode;
+    case KittyHook::EHookResult::NoMemoryNearby:
+        return EPatchResult::NoMemoryNearby;
+    default:
+        return EPatchResult::InvalidPatch;
+    }
+
+    if (overlaps(hook.address, sizeof(hook.jump)))
+        return EPatchResult::Overlap;
+
+    MemoryPatch patch = MemoryPatch::createWithBytes(hook.address, &hook.jump, sizeof(hook.jump));
+    if (!patch.isValid())
+        return EPatchResult::InvalidPatch;
+
+    *original = hook.original;
+    _entries.push_back({name, offset, std::move(patch), false, true});
+    return EPatchResult::Ok;
+}
+#endif
 
 EPatchResult KittyPatchManager::apply(Entry &entry, bool enabled)
 {
@@ -243,7 +309,7 @@ std::vector<PatchInfo> KittyPatchManager::list() const
     std::vector<PatchInfo> result;
     result.reserve(_entries.size());
     for (const auto &entry : _entries)
-        result.push_back({entry.name, entry.offset, entry.enabled});
+        result.push_back({entry.name, entry.offset, entry.enabled, entry.isHook});
     return result;
 }
 

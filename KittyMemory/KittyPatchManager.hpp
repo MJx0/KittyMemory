@@ -21,6 +21,8 @@ enum class EPatchResult
     BytesMismatch,
     NotFound,
     WriteFailed,
+    UnsupportedCode,
+    NoMemoryNearby,
 };
 
 struct PatchInfo
@@ -28,6 +30,7 @@ struct PatchInfo
     std::string name;
     uintptr_t offset;
     bool enabled;
+    bool isHook;
 };
 
 class KittyPatchManager
@@ -39,6 +42,7 @@ private:
         uintptr_t offset;
         MemoryPatch patch;
         bool enabled;
+        bool isHook;
     };
 
     mutable std::mutex _mutex;
@@ -47,7 +51,17 @@ private:
     std::vector<Entry> _entries;
 
     Entry *find(const std::string &name);
+    bool overlaps(uintptr_t address, size_t size) const;
+    EPatchResult validate(const std::string &name, uintptr_t offset, std::string &originalHex, size_t size);
     EPatchResult apply(Entry &entry, bool enabled);
+
+#ifdef __aarch64__
+    EPatchResult addHookImpl(const std::string &name,
+                             uintptr_t offset,
+                             std::string originalHex,
+                             void *replacement,
+                             void **original);
+#endif
 
 public:
     KittyPatchManager() = default;
@@ -63,6 +77,23 @@ public:
                      uintptr_t offset,
                      std::string originalHex,
                      std::string patchHex);
+
+#ifdef __aarch64__
+    template <typename R, typename... Args>
+    EPatchResult addHook(const std::string &name,
+                         uintptr_t offset,
+                         const std::string &originalHex,
+                         R (*replacement)(Args...),
+                         R (**original)(Args...))
+    {
+        void *address = nullptr;
+        const EPatchResult result =
+            addHookImpl(name, offset, originalHex, reinterpret_cast<void *>(replacement), &address);
+        if (result == EPatchResult::Ok && original)
+            *original = reinterpret_cast<R (*)(Args...)>(address);
+        return result;
+    }
+#endif
 
     EPatchResult setEnabled(const std::string &name, bool enabled);
     EPatchResult toggle(const std::string &name);

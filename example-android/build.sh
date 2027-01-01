@@ -37,7 +37,6 @@ echo "  [1] CMake"
 echo "  [2] ndk-build"
 echo
 
-# Pass 1 or 2 as an argument to skip the prompt
 CHOICE="${1:-}"
 [[ -n "$CHOICE" ]] || read -p "Enter choice (1 or 2): " CHOICE
 
