@@ -1,3 +1,23 @@
+# KittyMemory for Quest
+
+A fork of [MJx0/KittyMemory](https://github.com/MJx0/KittyMemory) trimmed for Meta Quest 2, 3 and 3S: `arm64-v8a` only, Android API 29 or newer. The original library source is unchanged, with a patch manager added. iOS and the other Android ABIs were removed, so the iOS notes in the original README below do not apply here.
+
+**Build on GitHub:** open the Actions tab, choose "Build for Quest", then download the `.so` from the finished run.
+
+**Build on a computer:** set `NDK_HOME`, then run `cd example-android && bash build.sh 2`. Set `KT_DISABLE_KEYSTONE=true` in the environment to leave out Keystone.
+
+**Patch manager:** `KittyPatchManager` only accepts patches when the library's build ID matches, checks the original bytes before every write, and lets you turn each patch on or off by name. Run the example once to log your game's build ID, then put it in `setTarget`.
+
+```cpp
+KittyPatchManager patches;
+patches.setTarget(elf, "your build id");
+patches.add("My patch", 0x1234, "original bytes", "new bytes");
+patches.toggle("My patch");
+patches.disableAll();
+```
+
+---
+
 # KittyMemory
 
 KittyMemory is a native C++ library for runtime memory patching, scanning, and dumping, with dynamic module (ELF / Mach-O) inspection and analysis for **Android** and **iOS**.

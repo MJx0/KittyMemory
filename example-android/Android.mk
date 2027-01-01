@@ -27,6 +27,8 @@ LOCAL_SRC_FILES := example.cpp $(KITTYMEMORY_SRC)
 ## add keystone
 ifeq ($(KT_DISABLE_KEYSTONE),false)
 LOCAL_STATIC_LIBRARIES := Keystone
+else
+LOCAL_CPPFLAGS += -DkNO_KEYSTONE
 endif
 
 include $(BUILD_SHARED_LIBRARY)

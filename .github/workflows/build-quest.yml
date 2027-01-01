@@ -1,0 +1,24 @@
+name: Build for Quest
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build arm64-v8a library
+        working-directory: example-android
+        run: NDK_HOME="$ANDROID_NDK_LATEST_HOME" bash build.sh 2
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KittyMemoryExample-arm64-v8a
+          path: example-android/ndk_build/libs/arm64-v8a/*.so
+          if-no-files-found: error

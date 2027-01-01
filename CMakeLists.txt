@@ -2,12 +2,8 @@ cmake_minimum_required(VERSION 3.21)
 
 project(KittyMemory)
 
-if(CMAKE_SYSTEM_NAME STREQUAL "Android" OR ANDROID)
-    message(STATUS "Configuring Android project")
-    add_subdirectory(example-android)
-elseif(CMAKE_SYSTEM_NAME STREQUAL "iOS")
-    message(STATUS "Configuring iOS project")
-    add_subdirectory(example-ios)
-else()
-    message(FATAL_ERROR "Unsupported platform: '${CMAKE_SYSTEM_NAME}'. Set -DCMAKE_SYSTEM_NAME=Android or iOS.")
+if(NOT ANDROID OR NOT ANDROID_ABI STREQUAL "arm64-v8a")
+    message(FATAL_ERROR "This fork targets Meta Quest: build with the Android NDK and ANDROID_ABI=arm64-v8a.")
 endif()
+
+add_subdirectory(example-android)
